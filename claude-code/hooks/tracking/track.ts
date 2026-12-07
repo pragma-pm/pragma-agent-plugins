@@ -4,7 +4,7 @@
 
 import type { Mapping, TrackingState } from '../../types'
 import {
-  ACTIVITY_TYPES, CLOSING_CATEGORIES, NEED_TYPES, actOn, countedFrom, countingStart, describePin, entryById, isClosed, isRecord,
+  ACTIVITY_TYPES, CLOSING_CATEGORIES, NEED_TYPES, actOn, countedFrom, countingStart, describePin, dropEntry, entryById, isClosed, isRecord,
   latestEntryOf, manageableType, projectTitle, recordAssignment, recordOf, titleOf,
 } from './state'
 import { itemUrl, markdownLink, projectUrl } from './texts'
@@ -352,15 +352,10 @@ export function track(state: TrackingState, mapping: Mapping | null, tool: strin
   }
 
   if (name === 'delete_time_entry' && answer !== null && answer['deleted'] === true) {
-    // A dropped entry leaves the session's record. The spans it covered stay settled: the user
-    // decided about them, so nothing asks about them again.
     const activityId = stringField(answer, 'activityId') ?? stringField(fields, 'activityId') ?? ''
     if (activityId !== '') actOn(state, activityId, now)
     const target = entryById(state, stringField(answer, 'id') ?? stringField(fields, 'timeEntryId'))
-    if (target !== undefined) {
-      state.timeEntries = state.timeEntries.filter(entry => entry !== target)
-      state.settledAt = Math.max(state.settledAt, target.at)
-    }
+    if (target !== undefined) dropEntry(state, target)
     return `Deleted ${target === undefined ? 'an entry' : hm(target.duration)} on «${titleOf(state, activityId)}». Tell the user in one line, nothing more.`
   }
 

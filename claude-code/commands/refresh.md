@@ -1,5 +1,5 @@
 ---
-description: Refresh the Pragma menu — each item's status and title, read again from Pragma
+description: Refresh the Pragma menu — each item's status, title and logged time, read again from Pragma
 disable-model-invocation: true
 ---
 

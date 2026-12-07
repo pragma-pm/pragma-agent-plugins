@@ -1,12 +1,13 @@
-// `/pragma:refresh`: the items of the Pragma menu read again from Pragma. The session learns an
-// item's state from its own calls only: one closed, reopened, renamed, archived or deleted
-// elsewhere (the webapp, another session) stays as the session last saw it until read again.
+// `/pragma:refresh`: the items of the Pragma menu read again from Pragma, with the time logged on
+// them. The session learns an item's state from its own calls only: one closed, reopened, renamed,
+// archived or deleted elsewhere (the webapp, another session), or a time entry changed there,
+// stays as the session last saw it until read again.
 // The hooks make the calls (`get_manageable` per item, `get_workflow` for a state whose category
 // the session does not know) and track them; this file reads the answers and brings the
 // session's state to them.
 
 import type { TrackingState } from '../../types'
-import { CLOSING_CATEGORIES, isClosed, isRecord, recordOf, taskFigure, titleOf } from './state'
+import { CLOSING_CATEGORIES, dropEntry, isClosed, isRecord, recordOf, taskFigure, titleOf } from './state'
 import { hm } from './time'
 import { parseAnswer, stringField } from './track'
 
@@ -16,15 +17,29 @@ export const REFRESH_COMMAND = 'pragma:refresh'
 /** The categories the menu shows as closed: a task's closes (in review, done), and a cancel. */
 const CLOSED_CATEGORIES: ReadonlySet<string> = new Set([...CLOSING_CATEGORIES, 'cancelled'])
 
+/** A task's time entries as Pragma holds them, by id: the minutes, or `deleted` (Pragma keeps a deleted entry, marked so). */
+type EntryReadings = Record<string, number | 'deleted'>
+
 /** What Pragma answered `get_manageable` for one item of the menu. */
 export type ItemReading =
-  | { id: string; kind: 'read'; status: string | null; stateId: string | null; workflowId: string | null }
+  | { id: string; kind: 'read'; status: string | null; stateId: string | null; workflowId: string | null; entries: EntryReadings }
   /** Deleted, or no longer visible to the person: Pragma answers both alike. */
   | { id: string; kind: 'gone' }
   | { id: string; kind: 'unreadable'; reason: string }
 
 /** A tool call's outcome, as `$.tool.call` resolves it. */
 export type CallOutcome = { deny?: string; isError?: boolean; text?: string }
+
+function entriesOf(timeEntries: unknown): EntryReadings {
+  const entries: EntryReadings = {}
+  for (const [entryId, entry] of Object.entries(isRecord(timeEntries) ? timeEntries : {})) {
+    if (!isRecord(entry)) continue
+    const duration = entry['duration']
+    if (entry['status'] === 'deleted') entries[entryId] = 'deleted'
+    else if (typeof duration === 'number') entries[entryId] = Math.trunc(duration)
+  }
+  return entries
+}
 
 export function readingOf(id: string, outcome: CallOutcome): ItemReading {
   if (outcome.isError === true) {
@@ -33,7 +48,14 @@ export function readingOf(id: string, outcome: CallOutcome): ItemReading {
   }
   const answer = parseAnswer(outcome.text)
   if (!isRecord(answer)) return { id, kind: 'unreadable', reason: 'the answer is not an item' }
-  return { id, kind: 'read', status: stringField(answer, 'status'), stateId: stringField(answer, 'workflowStateId'), workflowId: stringField(answer, 'workflowId') }
+  return {
+    id,
+    kind: 'read',
+    status: stringField(answer, 'status'),
+    stateId: stringField(answer, 'workflowStateId'),
+    workflowId: stringField(answer, 'workflowId'),
+    entries: entriesOf(answer['timeEntries']),
+  }
 }
 
 type Status = 'open' | 'closed' | 'archived'
@@ -58,6 +80,23 @@ export function unknownWorkflows(state: TrackingState, readings: readonly ItemRe
   return [...new Set(workflows)]
 }
 
+/** The minutes of the session's entries on a task, as the menu shows them. */
+function shownMinutes(state: TrackingState, taskId: string): number {
+  return state.timeEntries.filter(entry => entry.activityId === taskId).reduce((sum, entry) => sum + entry.duration, 0)
+}
+
+/**
+ * The session's entries on a task brought to what Pragma holds. Only the session's own: the menu
+ * counts those, not what others logged on the task. An entry the reading does not name stays.
+ */
+function applyEntries(state: TrackingState, taskId: string, entries: EntryReadings): void {
+  for (const entry of state.timeEntries.filter(({ activityId }) => activityId === taskId)) {
+    const held = entry.id === null ? undefined : entries[entry.id]
+    if (held === 'deleted') dropEntry(state, entry)
+    else if (held !== undefined) entry.duration = held
+  }
+}
+
 export type RefreshOutcome = {
   /** What the person reads, as the command's output. */
   text: string
@@ -66,7 +105,8 @@ export type RefreshOutcome = {
 }
 
 /**
- * The session's state brought to the readings: a status Pragma changed, a title, an item gone.
+ * The session's state brought to the readings: a status Pragma changed, a title, the logged time,
+ * an item gone.
  * A pinned task closed or gone outside the session is unpinned, as a close by the session would
  * unpin it; the minutes it had unlogged go to the model, to log. `titlesBefore` are the titles
  * the menu showed before the readings (tracking `get_manageable` has already renamed them).
@@ -86,6 +126,12 @@ export function applyReadings(state: TrackingState, readings: readonly ItemReadi
     }
     const title = titleOf(state, reading.id)
     if (title !== shown) changes.push(`«${shown}» renamed «${title}»`)
+    if (reading.kind === 'read') {
+      const before = shownMinutes(state, reading.id)
+      applyEntries(state, reading.id, reading.entries)
+      const after = shownMinutes(state, reading.id)
+      if (after !== before) changes.push(`«${title}»: ${hm(before)} → ${hm(after)} logged this session`)
+    }
     const status = reading.kind === 'gone' ? 'gone' : statusOf(state, reading)
     if (status === null) continue
     const record = recordOf(state, reading.id, now)

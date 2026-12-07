@@ -39,7 +39,8 @@ function pragmaAnswer(tool: string, fields: Record<string, unknown>): unknown {
     case 'mcp__pragma__transition_manageable':
       return { id: fields['id'], newStateId: fields['toStateId'], transitioned: true }
     case 'mcp__pragma__add_time_entry':
-      return { id: 'time_entry__e1', activityId: fields['activityId'], duration: fields['duration'], created: true }
+      // an id of its own per entry: the tests log no two entries alike in one session
+      return { id: `time_entry__e${String(fields['duration'])}`, activityId: fields['activityId'], duration: fields['duration'], created: true }
     case 'mcp__pragma__assign_activity':
       return { activityId: fields['activityId'], workerId: fields['workerId'], isRequest: fields['isRequest'], assigned: true }
     default:
@@ -622,6 +623,37 @@ test('a refresh unpins a task closed elsewhere and hands its unlogged minutes to
   // nothing pinned: a change is refused again
   const edit = await $.tool.call({ tool: 'Edit', file_path: `${DIRECTORY}/src/b.ts`, old_string: 'a', new_string: 'b' })
   expect(edit.deny).toContain('no task pinned')
+})
+
+test('a refresh reads the logged time again: an entry changed elsewhere, one deleted', async ($, on) => {
+  const items = existingItems('project__p')
+  engine(on, { items })
+  await $.session.start({ cwd: DIRECTORY, surface: 'terminal', isInteractive: true })
+  await findNeed($)
+  await $.tool.call({ tool: 'mcp__pragma__transition_manageable', id: TASK, toStateId: 'ws_prog' })
+  await $.tool.call({ tool: 'mcp__pragma__add_time_entry', activityId: TASK, duration: 20, remaining: 0 })
+  await $.tool.call({ tool: 'mcp__pragma__add_time_entry', activityId: TASK, duration: 7, remaining: 0 })
+  const logged = {
+    time_entry__e20: { duration: 20, status: 'active' },
+    time_entry__e7: { duration: 7, status: 'active' },
+    // another session's, or logged in the webapp: the menu counts this session's entries
+    time_entry__other: { duration: 45, status: 'active' },
+  }
+  const stored = { ...(items[TASK] as object), status: 'active', workflowStateId: 'ws_prog', workflowId: 'wf_task' }
+  items[NEED] = { ...(items[NEED] as object), status: 'active', workflowStateId: 'ws_todo', workflowId: 'wf_issue' }
+
+  items[TASK] = { ...stored, timeEntries: logged }
+  expect((await runRefresh($)).text).toBe('Pragma menu refreshed: 2 items read again from Pragma. Nothing changed.')
+
+  // in the webapp: one entry cut to 10 minutes, then the other deleted, which Pragma keeps marked so
+  items[TASK] = { ...stored, timeEntries: { ...logged, time_entry__e20: { duration: 10, status: 'active' } } }
+  expect((await runRefresh($)).text).toContain('«Fix the token check»: 27m → 17m logged this session')
+  items[TASK] = { ...stored, timeEntries: { ...logged, time_entry__e20: { duration: 10, status: 'active' }, time_entry__e7: { duration: 7, status: 'deleted' } } }
+  expect((await runRefresh($)).text).toContain('«Fix the token check»: 17m → 10m logged this session')
+
+  // the prompt line counts what Pragma holds
+  const prompt = await $.prompt.submit({ text: 'carry on', origin: { kind: 'composer' }, wait: false })
+  expect(prompt.context?.join('\n')).toContain('10m logged this session')
 })
 
 test('outside a registered directory the refresh says so', async ($, on) => {

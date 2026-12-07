@@ -233,6 +233,15 @@ export function latestEntryOf(state: TrackingState, activityId: string | null): 
   return activityId === null ? undefined : [...state.timeEntries].reverse().find(entry => entry.activityId === activityId)
 }
 
+/**
+ * An entry deleted in Pragma leaves the session's record. The spans it covered stay settled: the
+ * user decided about them, so nothing asks about them again.
+ */
+export function dropEntry(state: TrackingState, dropped: TimeEntry): void {
+  state.timeEntries = state.timeEntries.filter(entry => entry !== dropped)
+  state.settledAt = Math.max(state.settledAt, dropped.at)
+}
+
 /** A project's name, from a Pragma answer the session read, else from the directory's default projects; null while unknown. */
 export function knownProjectTitle(state: TrackingState, mapping: Mapping | null, projectId: string): string | null {
   return state.projects[projectId] ?? Object.values(mapping?.defaultProjects ?? {}).find(project => project.id === projectId)?.title ?? null
