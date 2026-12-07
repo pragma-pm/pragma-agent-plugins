@@ -23,7 +23,7 @@ type EntryReadings = Record<string, number | 'deleted'>
 /** What Pragma answered `get_manageable` for one item of the menu. */
 export type ItemReading =
   | { id: string; kind: 'read'; status: string | null; stateId: string | null; workflowId: string | null; entries: EntryReadings }
-  /** Deleted, or no longer visible to the person: Pragma answers both alike. */
+  /** Not found: no longer visible to the person, or no such item. */
   | { id: string; kind: 'gone' }
   | { id: string; kind: 'unreadable'; reason: string }
 
@@ -58,14 +58,16 @@ export function readingOf(id: string, outcome: CallOutcome): ItemReading {
   }
 }
 
-type Status = 'open' | 'closed' | 'archived'
+type Status = 'open' | 'closed' | 'archived' | 'gone'
 
 /**
- * An item's status from its reading: archived; closed when its state's category closes it, or
- * when Pragma calls it inactive (done, cancelled); open otherwise. Null while the category is
- * unknown and the item active: in review (closed, for a task) or not, the reading cannot say.
+ * An item's status from its reading: gone when deleted (Pragma still answers it, marked so);
+ * archived; closed when its state's category closes it, or when Pragma calls it inactive (done,
+ * cancelled); open otherwise. Null while the category is unknown and the item active: in review
+ * (closed, for a task) or not, the reading cannot say.
  */
 export function statusOf(state: TrackingState, reading: Extract<ItemReading, { kind: 'read' }>): Status | null {
+  if (reading.status === 'deleted') return 'gone'
   if (reading.status === 'archived') return 'archived'
   const category = reading.stateId === null ? undefined : state.stateCategories[reading.stateId]
   if (category !== undefined) return CLOSED_CATEGORIES.has(category) ? 'closed' : 'open'

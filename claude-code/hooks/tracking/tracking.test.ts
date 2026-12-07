@@ -656,6 +656,19 @@ test('a refresh reads the logged time again: an entry changed elsewhere, one del
   expect(prompt.context?.join('\n')).toContain('10m logged this session')
 })
 
+test('a refresh leaves out an item Pragma answers as deleted', async ($, on) => {
+  const items = existingItems('project__p')
+  engine(on, { items })
+  await $.session.start({ cwd: DIRECTORY, surface: 'terminal', isInteractive: true })
+  await findNeed($)
+
+  // deleted in the webapp: Pragma still answers it, its workflow state unchanged
+  items[TASK] = { ...(items[TASK] as object), status: 'deleted', workflowStateId: 'ws_todo', workflowId: 'wf_task' }
+  items[NEED] = { ...(items[NEED] as object), status: 'active', workflowStateId: 'ws_todo', workflowId: 'wf_issue' }
+  const refreshed = await runRefresh($)
+  expect(refreshed.text).toContain('«Fix the token check»: deleted in Pragma, left out of the menu')
+})
+
 test('outside a registered directory the refresh says so', async ($, on) => {
   engine(on, { cwd: `${HOME}/personal` })
   await $.session.start({ cwd: `${HOME}/personal`, surface: 'terminal', isInteractive: true })
