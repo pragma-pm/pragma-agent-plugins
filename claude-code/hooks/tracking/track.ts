@@ -323,7 +323,8 @@ export function track(state: TrackingState, mapping: Mapping | null, tool: strin
     const activityId = stringField(answer, 'activityId') ?? stringField(fields, 'activityId') ?? ''
     if (activityId !== '') actOn(state, activityId, now)
     const duration = Math.trunc(numberField(answer, 'duration') ?? numberField(fields, 'duration') ?? 0)
-    state.timeEntries.push({ id: stringField(answer, 'id'), activityId, duration, at: now, note: stringField(fields, 'note') })
+    const entryId = stringField(answer, 'id')
+    if (entryById(state, entryId) === undefined) state.timeEntries.push({ id: entryId, activityId, duration, at: now, note: stringField(fields, 'note') })
     const source = stringField(fields, 'note') ?? 'measured'
     return (
       `Logged ${hm(duration)} on «${titleOf(state, activityId)}». Tell the user in one line, nothing more, markdown link kept: ` +

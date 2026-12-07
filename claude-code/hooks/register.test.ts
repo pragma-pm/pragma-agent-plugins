@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { Engine } from 'claude-code/testing'
+import type { Engine, MockClock } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 // The Pragma button in the band above the prompt, and the minutes at the end of the hint row
@@ -9,6 +9,7 @@ const HOME = '/home/me'
 const DIRECTORY = '/home/me/clients/acme'
 const ELSEWHERE = '/home/me/personal'
 const TASK = 'manageable_task__t1'
+const PREVIOUS = 'manageable_task__t0'
 const NEED = 'manageable_issue__n1'
 const CANDIDATE = 'manageable_requirement__r1'
 const BRAND = '#875ec6'
@@ -31,21 +32,30 @@ function pragmaAnswer(tool: string, fields: Record<string, unknown>): unknown {
       return { id: fields['id'], newStateId: fields['toStateId'], transitioned: true }
     // an existing need, or a candidate weighed and left; their projects named by id alone, list_projects names them
     case 'mcp__pragma__get_manageable':
+      if (fields['id'] === PREVIOUS) return { id: PREVIOUS, manageableType: 'task', body: { title: 'Read the token' }, scope: { projectIds: ['project__p'] }, assignees: { actor__me: { isRequest: false } } }
       return fields['id'] === CANDIDATE
         ? { id: CANDIDATE, manageableType: 'requirement', body: { title: 'Export the report' }, scope: { projectIds: ['project__y'] }, assignees: {} }
         : { id: fields['id'], manageableType: 'issue', body: { title: 'Login fails' }, scope: { projectIds: ['project__x'] }, assignees: {} }
     case 'mcp__pragma__list_projects':
       return [{ id: 'project__x', title: 'Client Portal' }, { id: 'project__y', title: 'Reporting' }]
+    case 'mcp__pragma__add_time_entry':
+      return { id: `time_entry__${String(fields['activityId'])}`, activityId: fields['activityId'], duration: fields['duration'], created: true }
+    case 'mcp__pragma__update_time_entry':
+      return { id: fields['timeEntryId'], activityId: fields['activityId'], duration: fields['duration'], updated: true }
+    case 'mcp__pragma__delete_time_entry':
+      return { id: fields['timeEntryId'], activityId: fields['activityId'], deleted: true }
+    case 'mcp__pragma__delete_manageable':
+      return { id: fields['id'], deleted: true }
     default:
       return { id: TASK, type: 'task', title: 'Fix the token check', created: true }
   }
 }
 
-function engine(on: On, cwd: string): void {
+function engine(on: On, cwd: string): MockClock {
   mock.env(on, { HOME })
   mock.store(on)
   // a real moment: a pin counted from 0 reads as no pin
-  mock.clock(on, { now: Date.UTC(2026, 9, 29, 9) })
+  const clock = mock.clock(on, { now: Date.UTC(2026, 9, 29, 9) })
   on('session.id', () => ({ value: 'session-1' }))
   on('session.cwd', () => ({ value: cwd }))
   on('session.repo', () => ({ value: null }))
@@ -61,6 +71,7 @@ function engine(on: On, cwd: string): void {
     const answer = pragmaAnswer(e.tool, fields)
     return { result: answer, text: JSON.stringify(answer) }
   })
+  on('ui.toast', () => ({ value: undefined }))
   // the engine's own drawing of the hint row: its line, then the tail a hook added
   on('ui.render', { component: 'PromptHint' }, (_, e) => ({
     type: 'Text',
@@ -68,6 +79,7 @@ function engine(on: On, cwd: string): void {
   }))
   // the engine's own band: empty
   on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Box', children: [] }))
+  return clock
 }
 
 async function createTask($: Engine): Promise<void> {
@@ -125,6 +137,64 @@ test('the menu lists the items the session acted on, not the candidates it only 
   const band = await $.ui.mount({ plugin: 'pragma', surface: 'terminal', component: 'AbovePrompt', props: BAND })
   for (const kept of [/Fix the token check/, /Login fails/, /Client Portal/, /Improvements/]) expect(await band.find({ text: kept })).toBeDefined()
   for (const left of [/Export the report/, /Reporting/]) expect(await band.find({ text: left })).toBeUndefined()
+})
+
+test('minutes adjusted in the menu show in it once Pragma has them', async ($, on) => {
+  engine(on, DIRECTORY)
+  await $.session.start({ cwd: DIRECTORY, surface: 'terminal', isInteractive: true })
+  await createTask($)
+  await $.tool.call({ tool: 'mcp__pragma__add_time_entry', activityId: TASK, duration: 20, remaining: 0 })
+
+  const band = await $.ui.mount({ plugin: 'pragma', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+  await band.press({ key: 'pragma' })
+  expect(await band.find({ text: /20m logged today/ })).toBeDefined()
+  await band.press({ key: `${TASK}:adjust` })
+  await band.press({ key: `${TASK}:minus` })
+  await band.press({ key: `${TASK}:minus` })
+  await band.press({ key: `${TASK}:ok` })
+
+  const reopened = await $.ui.mount({ plugin: 'pragma', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+  expect(await reopened.find({ text: /10m logged today/ })).toBeDefined()
+  expect(await reopened.find({ text: /^ +10m$/ })).toBeDefined()
+})
+
+test('minutes brought to nothing in the menu leave it, with the entry deleted', async ($, on) => {
+  engine(on, DIRECTORY)
+  await $.session.start({ cwd: DIRECTORY, surface: 'terminal', isInteractive: true })
+  await createTask($)
+  await $.tool.call({ tool: 'mcp__pragma__add_time_entry', activityId: TASK, duration: 5, remaining: 0 })
+
+  const band = await $.ui.mount({ plugin: 'pragma', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+  await band.press({ key: 'pragma' })
+  expect(await band.find({ text: /5m logged today/ })).toBeDefined()
+  await band.press({ key: `${TASK}:adjust` })
+  await band.press({ key: `${TASK}:minus` })
+  await band.press({ key: `${TASK}:ok` })
+
+  expect(await band.find({ text: / 0m logged today/ })).toBeDefined()
+  expect(await band.find({ key: `${TASK}:adjust` })).toBeUndefined()
+})
+
+test('a task deleted in the menu gives its minutes to the previous one, and is no longer pinned', async ($, on) => {
+  const clock = engine(on, DIRECTORY)
+  await $.session.start({ cwd: DIRECTORY, surface: 'terminal', isInteractive: true })
+  await createTask($)
+  await $.tool.call({ tool: 'mcp__pragma__get_manageable', id: PREVIOUS })
+  await $.tool.call({ tool: 'mcp__pragma__available_transitions', id: PREVIOUS })
+  await $.tool.call({ tool: 'mcp__pragma__transition_manageable', id: PREVIOUS, toStateId: 'ws_prog' })
+  await clock.advance(60_000)
+  await $.tool.call({ tool: 'mcp__pragma__transition_manageable', id: TASK, toStateId: 'ws_prog' })
+  await $.tool.call({ tool: 'mcp__pragma__add_time_entry', activityId: TASK, duration: 20, remaining: 0 })
+
+  const band = await $.ui.mount({ plugin: 'pragma', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+  await band.press({ key: 'pragma' })
+  await band.press({ key: `${TASK}:delete` })
+  await band.press({ key: `${TASK}:move` })
+
+  expect(await band.find({ key: TASK })).toBeUndefined()
+  expect(await band.find({ key: `${PREVIOUS}:adjust` })).toBeDefined()
+  expect(await band.find({ text: /20m logged today/ })).toBeDefined()
+  expect(await band.find({ text: /unlogged on the task/ })).toBeUndefined()
 })
 
 test('the band yields to a survey', async ($, on) => {

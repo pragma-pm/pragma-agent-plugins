@@ -4,7 +4,7 @@
 // finds it again, and is mirrored into `$.state`, which the menu reads live.
 
 import { atom, update } from 'claude-code'
-import type { CommandRunResult, EngineInterface, On, PromptComposeSection } from 'claude-code'
+import type { CommandRunResult, EngineInterface, On, PromptComposeSection, ToolCallArgs } from 'claude-code'
 
 import type { Identity, Mapping, TimeEntry, TrackingState } from '../../types'
 import { pendingSections, settleQueuedAction } from '../menu/queued'
@@ -317,6 +317,19 @@ const RESERVED_KEYS: ReadonlySet<string> = new Set(['tool', 'tool_use_id', 'agen
 /** The tool's own arguments: what a repeated call repeats, the id of the call left out. */
 function argumentsOf(event: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(event).filter(([key]) => !RESERVED_KEYS.has(key)))
+}
+
+/**
+ * A Pragma call the menu made on a press, answered without error: recorded in the session's state
+ * as the `tool.call` hook records the agent's. The engine does not run that hook on the plugin's
+ * own call; where it does, tracking the call twice changes nothing. The state is read after the
+ * call, so what the agent did meanwhile is kept.
+ */
+export async function trackMenuCall($: EngineInterface, input: ToolCallArgs, text: string | undefined): Promise<void> {
+  const state = await loadState($)
+  if (state === null) return
+  track(state, mapping, input.tool, argumentsOf(input), parseAnswer(text), await nowSeconds($))
+  await saveState($, state)
 }
 
 /** The reason to refuse a call, or null when it goes through. */

@@ -3,7 +3,7 @@ import type { BoxHoverProps, EngineInterface, Register, TextHoverProps, ToolCall
 
 import type { Editing, ObjectKind, Pending, PragmaObject, SessionEntry, TrackingState } from '../types'
 import { withoutKey } from './menu/queued'
-import { currentMapping, registerTracking } from './tracking/hooks'
+import { currentMapping, registerTracking, trackMenuCall } from './tracking/hooks'
 import { isClosed, knownProjectTitle, menuItemIds, menuProjectIds, taskFigure } from './tracking/state'
 import { APP_URL } from './tracking/texts'
 
@@ -271,14 +271,16 @@ async function queueAction($: EngineInterface, taskId: string, kind: Pending['ki
 
 // ---------------------------------------------------------------- calls on the press
 
-// The press runs the Pragma call itself, through the engine's tool call: the hooks above
-// see it (the time-tracking hooks record it), the permission check reads the press as the
-// user's consent, then the tool runs. Null when it went through; else why not, in one line.
+// The press runs the Pragma call itself, through the engine's tool call: the permission check
+// reads the press as the user's consent, then the tool runs. The engine does not run this
+// plugin's own `tool.call` hook on it, so the answer is recorded here: the menu draws the
+// session's state, not Pragma's. Null when it went through; else why not, in one line.
 async function callPragma($: EngineInterface, input: ToolCallArgs): Promise<string | null> {
   try {
     const outcome = await $.tool.call(input)
     if (outcome.deny !== undefined) return outcome.deny
     if (outcome.isError === true) return outcome.text ?? 'the tool reported an error'
+    await trackMenuCall($, input, outcome.text)
     return null
   } catch (error) {
     return error instanceof Error ? error.message : String(error)
